@@ -1,11 +1,15 @@
 import json
+import os
 from pathlib import Path
 from datetime import datetime
 import streamlit as st
+from google import genai
 
 APP_DIR = Path(__file__).parent
 PROJECTS_DIR = APP_DIR / "projects"
 PROJECTS_DIR.mkdir(exist_ok=True)
+
+MODEL_NAME = "gemini-2.5-flash"
 
 st.set_page_config(
     page_title="Business Mindset AI Video Studio",
@@ -42,72 +46,171 @@ st.markdown('<div class="brand">BUSINESS MINDSET KH</div>', unsafe_allow_html=Tr
 st.title("AI VIDEO STUDIO")
 st.caption("Mobile-first workspace • 90-second business videos")
 
+PAGES = ["Dashboard", "New project", "Project library", "Settings"]
 with st.sidebar:
     st.markdown("### BUSINESS MINDSET KH")
-    page = st.radio("Menu", ["Dashboard", "New project", "Project library", "Settings"])
+    sidebar_page = st.radio("Menu", PAGES)
     st.caption("Designed for Android browser use.")
 
-if "page" not in st.session_state:
-    st.session_state.page = "Dashboard"
-# Sidebar radio is retained for desktop; mobile navigation below is the main control.
 page = st.segmented_control(
     "Navigation",
-    options=["Dashboard", "New project", "Project library", "Settings"],
+    options=PAGES,
     default="Dashboard",
     label_visibility="collapsed",
 )
 if page is None:
     page = "Dashboard"
 
+
 def load_projects():
     items = []
-    for f in sorted(PROJECTS_DIR.glob("*.json"), reverse=True):
+    for file_path in sorted(PROJECTS_DIR.glob("*.json"), reverse=True):
         try:
-            items.append(json.loads(f.read_text(encoding="utf-8")))
+            items.append(json.loads(file_path.read_text(encoding="utf-8")))
         except Exception:
-            pass
+            continue
     return items
 
+
 def save_project(project):
-    safe = "".join(c for c in project["id"] if c.isalnum() or c in "-_")
-    (PROJECTS_DIR / f"{safe}.json").write_text(
-        json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8"
+    safe_id = "".join(c for c in str(project["id"]) if c.isalnum() or c in "-_")
+    (PROJECTS_DIR / f"{safe_id}.json").write_text(
+        json.dumps(project, ensure_ascii=False, indent=2),
+        encoding="utf-8",
     )
+
+
+def get_api_key():
+    try:
+        key = st.secrets.get("GEMINI_API_KEY", "")
+    except Exception:
+        key = ""
+    return key or os.environ.get("GEMINI_API_KEY", "")
+
+
+def build_script_prompt(project):
+    topic = project.get("topic", "Business topic")
+    duration = int(project.get("duration_seconds", 90))
+    scene_count = int(project.get("scenes", 7))
+    notes = project.get("notes", "").strip()
+    ratio = project.get("aspect_ratio", "9:16 Vertical")
+
+    prompt = f"""
+You are an expert Khmer-language business educator, entrepreneurship researcher,
+motivational storyteller, and cinematic short-form video scriptwriter.
+
+Create a complete production-ready video package for the channel BUSINESS MINDSET KH.
+
+VIDEO DETAILS
+- Topic: {topic}
+- Total duration: {duration} seconds
+- Number of scenes: exactly {scene_count}
+- Format: {ratio}
+- Spoken narration language: natural, professional Khmer
+- Audience: Cambodian entrepreneurs, small-business owners, startup founders,
+  and people interested in business and personal development.
+- Brand slogan: គិតឱ្យឆ្លាតវៃ បង្កើតអាជីវកម្មឱ្យរីកចម្រើន។
+- Visual identity: premium cinematic, matte black, metallic gold, white,
+  realistic business environments, polished professional look.
+
+REQUIREMENTS
+1. Write in natural Khmer. Keep proper nouns and standard technical terms in English
+   only when that is clearer.
+2. Give practical, realistic business education. Do not invent statistics,
+   quotations, or claims about real people.
+3. Use a compelling opening hook and a memorable closing message.
+4. Divide the video into exactly {scene_count} connected scenes.
+5. The scene durations must add up to exactly {duration} seconds.
+6. Each scene must include:
+   - Scene number and timestamp range
+   - Scene purpose
+   - Khmer voice-over narration
+   - Short on-screen text (Khmer)
+   - Cinematic visual direction
+   - AI image prompt in English
+   - AI video motion prompt in English
+7. Keep the narration concise enough to fit the scene timing when spoken naturally.
+8. Include a final call to action appropriate for Business Mindset KH.
+9. Do not claim that AI images, voice, or video clips have already been generated.
+10. End with a short section titled "Production Notes" with practical editing advice.
+
+Additional user instructions:
+{notes if notes else "None."}
+
+Return the result in clearly formatted Markdown. Do not add an introduction about yourself.
+"""
+    return prompt
+
+
+def generate_script(project):
+    api_key = get_api_key()
+    if not api_key:
+        raise RuntimeError(
+            "Gemini API Key មិនទាន់ត្រូវបានកំណត់ក្នុង Streamlit Secrets។ "
+            "សូមពិនិត្យ Settings → Secrets។"
+        )
+
+    client = genai.Client(api_key=api_key)
+    response = client.models.generate_content(
+        model=MODEL_NAME,
+        contents=build_script_prompt(project),
+    )
+    text = getattr(response, "text", None)
+    if not text or not text.strip():
+        raise RuntimeError("Gemini មិនបានផ្ញើអត្ថបទត្រឡប់មកវិញទេ។ សូមសាកល្បងម្ដងទៀត។")
+    return text.strip()
+
 
 projects = load_projects()
 
 if page == "Dashboard":
     st.subheader("Your production workspace")
-    c1, c2 = st.columns(2)
-    c1.metric("Saved projects", len(projects))
-    c2.metric("Standard video", "90 sec")
+    col1, col2 = st.columns(2)
+    col1.metric("Saved projects", len(projects))
+    col2.metric("Standard video", "90 sec")
     st.markdown("### Production workflow")
-    for n, label, detail in [
-        ("01", "Khmer script", "Create a 7-scene script from one topic."),
-        ("02", "Khmer voice", "Connect a Khmer text-to-speech provider."),
-        ("03", "AI video scenes", "Generate cinematic clips for each scene."),
-        ("04", "Final MP4", "Combine voice, clips, music, subtitles and logo."),
+    for number, label, detail in [
+        ("01", "Khmer script", "Generate a Khmer business script with Google Gemini."),
+        ("02", "Khmer voice", "Connect a Khmer text-to-speech provider in a later phase."),
+        ("03", "AI video scenes", "Generate cinematic clips in a later phase."),
+        ("04", "Final MP4", "Combine voice, clips, music, subtitles and logo in a later phase."),
     ]:
         with st.container(border=True):
-            st.markdown(f"**{n} · {label}**")
+            st.markdown(f"**{number} · {label}**")
             st.caption(detail)
-    st.info("Phase 1 creates and saves projects. AI generation and MP4 export will be connected in later phases.")
+    st.success("Phase 2: Google Gemini Khmer Script Generator is ready to use.")
+    st.info("Phase 2 generates and saves scripts. Khmer voice generation, AI video generation and MP4 export are later phases.")
 
 elif page == "New project":
     st.subheader("Create a video project")
     with st.form("new_project", clear_on_submit=False):
-        topic = st.text_input("Business video topic", placeholder="e.g. The Secret of Successful Marketing")
-        duration = st.selectbox("Video duration", [90, 60, 45, 30], index=0, format_func=lambda x: f"{x} seconds")
+        topic = st.text_input(
+            "Business video topic",
+            placeholder="e.g. The Secret of Successful Marketing",
+        )
+        duration = st.selectbox(
+            "Video duration",
+            [90, 60, 45, 30],
+            index=0,
+            format_func=lambda value: f"{value} seconds",
+        )
         scenes = st.selectbox("Number of scenes", [7, 5, 4, 3], index=0)
-        ratio = st.selectbox("Video format", ["9:16 Vertical", "16:9 Landscape", "1:1 Square"])
+        ratio = st.selectbox(
+            "Video format",
+            ["9:16 Vertical", "16:9 Landscape", "1:1 Square"],
+        )
         language = st.selectbox("Narration language", ["Khmer"])
-        notes = st.text_area("Extra instructions (optional)", placeholder="Add key ideas or examples...")
+        notes = st.text_area(
+            "Extra instructions (optional)",
+            placeholder="Add key ideas or examples...",
+        )
         submitted = st.form_submit_button("Save project")
+
     if submitted:
         if not topic.strip():
             st.error("Please enter a topic first.")
         else:
-            now = datetime.now().strftime("%Y%m%d-%H%M%S")
+            now = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             project = {
                 "id": now,
                 "topic": topic.strip(),
@@ -122,37 +225,79 @@ elif page == "New project":
             }
             save_project(project)
             st.success("Project saved successfully.")
-            st.json({"topic": project["topic"], "scenes": scenes, "duration": duration})
+            st.info("Open Project library to generate the Khmer script with Gemini.")
 
 elif page == "Project library":
     st.subheader("Project library")
     projects = load_projects()
     if not projects:
         st.info("No projects yet. Create your first project.")
-    for p in projects:
-        with st.expander(f"{p.get('topic','Untitled')} · {p.get('status','Draft')}"):
-            st.caption(f"{p.get('duration_seconds',90)} sec · {p.get('scenes',7)} scenes · {p.get('aspect_ratio','9:16 Vertical')}")
-            st.write(p.get("notes") or "No extra instructions.")
-            edited_script = st.text_area("Script / production notes", value=p.get("script",""), key=f"script_{p['id']}", height=150)
-            if st.button("Save notes", key=f"save_{p['id']}"):
-                p["script"] = edited_script
-                save_project(p)
-                st.success("Saved.")
+
+    for project in projects:
+        project_id = project.get("id", "unknown")
+        with st.expander(
+            f"{project.get('topic', 'Untitled')} · {project.get('status', 'Draft')}"
+        ):
+            st.caption(
+                f"{project.get('duration_seconds', 90)} sec · "
+                f"{project.get('scenes', 7)} scenes · "
+                f"{project.get('aspect_ratio', '9:16 Vertical')}"
+            )
+            st.write(project.get("notes") or "No extra instructions.")
+
+            if st.button("Generate Khmer script with Gemini", key=f"generate_{project_id}"):
+                try:
+                    with st.spinner("Gemini កំពុងសរសេរ Script ជាភាសាខ្មែរ..."):
+                        generated = generate_script(project)
+                    project["script"] = generated
+                    project["status"] = "Script generated"
+                    project["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                    save_project(project)
+                    st.success("Khmer script generated and saved successfully.")
+                    st.rerun()
+                except Exception as error:
+                    st.error(f"មិនអាចបង្កើត Script បានទេ៖ {error}")
+
+            if project.get("script"):
+                st.markdown("### Generated Khmer Script")
+                st.markdown(project["script"])
+                edited_script = st.text_area(
+                    "Edit script / production notes",
+                    value=project.get("script", ""),
+                    key=f"script_{project_id}",
+                    height=260,
+                )
+                if st.button("Save script edits", key=f"save_{project_id}"):
+                    project["script"] = edited_script
+                    save_project(project)
+                    st.success("Script edits saved.")
+            else:
+                st.info("No script generated yet. Tap the Gemini button above.")
+
             st.download_button(
                 "Download project JSON",
-                data=json.dumps(p, ensure_ascii=False, indent=2),
-                file_name=f"business_mindset_project_{p['id']}.json",
+                data=json.dumps(project, ensure_ascii=False, indent=2),
+                file_name=f"business_mindset_project_{project_id}.json",
                 mime="application/json",
-                key=f"download_{p['id']}",
+                key=f"download_{project_id}",
             )
 
-else:
+elif page == "Settings":
     st.subheader("Studio settings")
     st.markdown("**Brand:** BUSINESS MINDSET KH")
     st.markdown("**Slogan:** គិតឱ្យឆ្លាតវៃ បង្កើតអាជីវកម្មឱ្យរីកចម្រើន។")
     st.markdown("**Colors:** Matte Black · Metallic Gold · White · Dark Charcoal")
     st.markdown("**Default format:** 90 seconds · 7 scenes · 9:16 · Khmer")
-    st.warning("Do not paste API keys into project notes or public code. We will configure secrets securely during the API integration phase.")
+    if get_api_key():
+        st.success("Gemini API Key detected in Streamlit Secrets.")
+    else:
+        st.error("Gemini API Key not detected. Add GEMINI_API_KEY in Streamlit app Secrets.")
+    st.caption(f"Text generation model: {MODEL_NAME}")
+    st.warning("Never share your API key or add it to GitHub code, project notes, or screenshots.")
 
 st.divider()
-st.markdown('<p class="small-note">Phase 1 • Mobile-ready project workspace • AI services not connected yet</p>', unsafe_allow_html=True)
+st.markdown(
+    '<p class="small-note">Phase 2 • Gemini Khmer Script Generator • '
+    'Voice, AI video and MP4 export are planned for later phases.</p>',
+    unsafe_allow_html=True,
+)
