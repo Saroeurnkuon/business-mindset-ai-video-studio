@@ -9,8 +9,7 @@ APP_DIR = Path(__file__).parent
 PROJECTS_DIR = APP_DIR / "projects"
 PROJECTS_DIR.mkdir(exist_ok=True)
 
-MODEL_NAME = "gemini-2.5-flash"
-
+MODEL_NAME = "gemini-3.5-flash-lite"
 st.set_page_config(
     page_title="Business Mindset AI Video Studio",
     page_icon="🎬",
