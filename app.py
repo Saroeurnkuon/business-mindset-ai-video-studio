@@ -88,6 +88,56 @@ def get_api_key():
         key = ""
     return key or os.environ.get("GEMINI_API_KEY", "")
 
+def get_kiri_api_key():
+    try:
+        key = st.secrets.get("KIRI_API_KEY", "")
+    except Exception:
+        key = ""
+    return key or os.environ.get("KIRI_API_KEY", "")
+
+
+def generate_bora_voice(text):
+    api_key = get_kiri_api_key()
+
+    if not api_key:
+        raise RuntimeError("KIRI_API_KEY not found.")
+
+    text = text.strip()
+
+    if not text:
+        raise RuntimeError("Please enter Khmer narration.")
+
+    if len(text) > 4096:
+        raise RuntimeError("Text exceeds 4096 characters.")
+
+    payload = {
+        "model": "kiritts",
+        "input": text,
+        "voice": "Bora",
+        "response_format": "mp3",
+        "instructions": "Deep, smooth, confident male narration.",
+        "speed": 1.0
+    }
+
+    request = urllib.request.Request(
+        "https://api.kiritts.com/v1/audio/speech",
+        data=json.dumps(
+            payload, ensure_ascii=False
+        ).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json"
+        },
+        method="POST"
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            return response.read()
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Kiri API Error {error.code}: {detail}")
+
 
 def build_script_prompt(project):
     topic = project.get("topic", "Business topic")
