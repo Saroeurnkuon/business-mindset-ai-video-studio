@@ -437,9 +437,12 @@ elif page == "Project library":
                 st.caption("Kiri TTS · Bora Male Voice · MP3")
 
                 voice_key = f"voice_text_{project_id}"
-                if voice_key not in st.session_state:
-                    saved_voice = project.get("voice_text", "")
-                    st.session_state[voice_key] = saved_voice or extract_voiceover(project.get("script", ""))
+                saved_voice = project.get("voice_text", "")
+                # Set the value before creating the text_area widget.
+                if not st.session_state.get(voice_key):
+                    st.session_state[voice_key] = saved_voice or extract_voiceover(
+                        project.get("script", "")
+                    )
                 voice_text = st.text_area(
                     "Khmer Voice-Over Text",
                     key=voice_key,
@@ -450,14 +453,30 @@ elif page == "Project library":
                     st.caption(f"Voice text status: {project['voice_sync_status']}")
 
                 col_sync, col_count = st.columns([1, 1])
+                def _sync_voice_callback(project_data, pid):
+                    try:
+                        sync_voice_text_from_script(project_data, pid)
+                        st.session_state[f"sync_message_{pid}"] = (
+                            f"បានបញ្ចូលអត្ថបទសំឡេង {len(project_data.get('voice_text', '')):,} "
+                            "តួអក្សរដោយជោគជ័យ។"
+                        )
+                        st.session_state.pop(f"sync_error_{pid}", None)
+                    except Exception as exc:
+                        st.session_state[f"sync_error_{pid}"] = str(exc)
+
                 with col_sync:
-                    if st.button("Sync voice text from script", key=f"sync_voice_{project_id}"):
-                        try:
-                            synced = sync_voice_text_from_script(project, project_id)
-                            st.success(f"បានបញ្ចូលអត្ថបទសំឡេង {len(synced):,} តួអក្សរដោយជោគជ័យ។")
-                            st.rerun()
-                        except Exception as error:
-                            st.error(str(error))
+                    st.button(
+                        "Sync voice text from script",
+                        key=f"sync_voice_{project_id}",
+                        on_click=_sync_voice_callback,
+                        args=(project, project_id),
+                    )
+                    sync_message = st.session_state.pop(f"sync_message_{project_id}", None)
+                    sync_error = st.session_state.pop(f"sync_error_{project_id}", None)
+                    if sync_message:
+                        st.success(sync_message)
+                    if sync_error:
+                        st.error(sync_error)
                 with col_count:
                     st.metric("Characters", f"{len(voice_text):,} / {MAX_KIRI_CHARS:,}")
 
@@ -540,3 +559,4 @@ st.markdown(
     '<p class="small-note">Business Mindset KH • Gemini Khmer Script Generator • Automatic Voice Sync • Kiri TTS Bora Voice</p>',
     unsafe_allow_html=True,
 )
+
