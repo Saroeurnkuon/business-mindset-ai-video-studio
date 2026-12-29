@@ -9,14 +9,22 @@ from datetime import datetime
 import streamlit as st
 from google import genai
 
-# BUSINESS MINDSET KH - Gemini Khmer Script + Kiri TTS Bora Voice
+# ============================================================
+# BUSINESS MINDSET KH — AI VIDEO STUDIO (PHASE 2)
+# Gemini Khmer Script + automatic Voice Studio sync + Kiri Bora
+# ============================================================
+
 APP_DIR = Path(__file__).parent
 PROJECTS_DIR = APP_DIR / "projects"
 AUDIO_DIR = PROJECTS_DIR / "audio"
-PROJECTS_DIR.mkdir(exist_ok=True)
-AUDIO_DIR.mkdir(exist_ok=True)
+PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
+# Gemini 3.8 Flash is the current model configured for this app.
 MODEL_NAME = "gemini-3.8-flash"
+KIRI_SPEECH_URL = "https://api.kiritts.com/v1/audio/speech"
+KIRI_VOICE = "Bora"
+MAX_KIRI_CHARS = 4096
 
 st.set_page_config(
     page_title="Business Mindset AI Video Studio",
@@ -43,14 +51,16 @@ div[data-testid="stExpander"] { border:1px solid #393020; border-radius:12px; }
 
 st.markdown('<div class="brand">BUSINESS MINDSET KH</div>', unsafe_allow_html=True)
 st.title("AI VIDEO STUDIO")
-st.caption("Mobile-first workspace • Khmer business video production")
+st.caption("Mobile-first workspace • Gemini Khmer Script • Kiri Bora Voice")
 
 PAGES = ["Dashboard", "New project", "Project library", "Settings"]
 with st.sidebar:
     st.markdown("### BUSINESS MINDSET KH")
     sidebar_page = st.radio("Menu", PAGES)
     st.caption("Designed for Android browser use.")
-page = st.segmented_control("Navigation", options=PAGES, default="Dashboard", label_visibility="collapsed")
+page = st.segmented_control(
+    "Navigation", options=PAGES, default="Dashboard", label_visibility="collapsed"
+)
 if page is None:
     page = sidebar_page or "Dashboard"
 
@@ -81,16 +91,19 @@ def load_projects():
     return items
 
 
+def safe_project_id(project_id):
+    return "".join(c for c in str(project_id) if c.isalnum() or c in "-_")
+
+
 def save_project(project):
-    safe_id = "".join(c for c in str(project["id"]) if c.isalnum() or c in "-_")
+    safe_id = safe_project_id(project["id"])
     (PROJECTS_DIR / f"{safe_id}.json").write_text(
         json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
 
 def audio_file_for(project_id):
-    safe_id = "".join(c for c in str(project_id) if c.isalnum() or c in "-_")
-    return AUDIO_DIR / f"{safe_id}_Bora.mp3"
+    return AUDIO_DIR / f"{safe_project_id(project_id)}_Bora.mp3"
 
 
 def build_script_prompt(project):
@@ -103,6 +116,7 @@ def build_script_prompt(project):
 You are an expert Khmer-language business educator, entrepreneurship researcher,
 motivational storyteller, and cinematic short-form video scriptwriter.
 Create a complete production-ready video package for BUSINESS MINDSET KH.
+
 VIDEO DETAILS
 - Topic: {topic}
 - Total duration: {duration} seconds
@@ -113,20 +127,27 @@ VIDEO DETAILS
   and people interested in business and personal development.
 - Brand slogan: គិតឱ្យឆ្លាតវៃ បង្កើតអាជីវកម្មឱ្យរីកចម្រើន។
 - Visual identity: premium cinematic, matte black, metallic gold, white.
+
 REQUIREMENTS
 1. Write natural, professional Khmer narration.
 2. Give practical and realistic business education; do not invent statistics.
 3. Use a compelling opening hook and memorable closing message.
 4. Divide the video into exactly {scene_count} connected scenes.
 5. Scene durations must add up to exactly {duration} seconds.
-6. Every scene must include: scene number/timestamp, scene purpose,
-   Khmer Voice-Over Narration:, On-Screen Text (Khmer):,
-   Cinematic Visual Direction:, AI Image Prompt (English):,
-   and AI Video Motion Prompt (English):.
-7. Keep narration concise enough for the scene timing.
-8. Include a final call to action for BUSINESS MINDSET KH.
-9. Do not claim AI images, voice, or video clips have already been generated.
-10. End with Production Notes.
+6. Every scene must include these clearly labeled fields:
+   - Scene number and timestamp
+   - Scene Purpose
+   - Khmer Voice-Over Narration:
+   - On-Screen Text (Khmer):
+   - Cinematic Visual Direction:
+   - AI Image Prompt (English):
+   - AI Video Motion Prompt (English):
+7. IMPORTANT: Put the spoken Khmer narration immediately after the exact label
+   "Khmer Voice-Over Narration:". Do not put image/video directions inside it.
+8. Keep narration concise enough for the scene timing.
+9. Include a final call to action for BUSINESS MINDSET KH.
+10. Do not claim AI images, voice, or video clips have already been generated.
+11. End with Production Notes.
 Additional user instructions: {notes if notes else "None."}
 Return clearly formatted Markdown. Do not introduce yourself.
 """
@@ -137,29 +158,75 @@ def generate_script(project):
     if not api_key:
         raise RuntimeError("រកមិនឃើញ GEMINI_API_KEY ក្នុង Streamlit Secrets។")
     client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(model=MODEL_NAME, contents=build_script_prompt(project))
+    response = client.models.generate_content(
+        model=MODEL_NAME,
+        contents=build_script_prompt(project),
+    )
     result = getattr(response, "text", None)
     if not result or not result.strip():
         raise RuntimeError("Gemini មិនបានផ្ញើ Script ត្រឡប់មកវិញទេ។")
     return result.strip()
 
 
+def clean_narration_text(value):
+    """Remove Markdown list markers and formatting from extracted narration."""
+    lines = []
+    for line in value.splitlines():
+        line = re.sub(r"^\s*(?:[-*•]+|\d+[.)])\s*", "", line)
+        line = line.replace("**", "").replace("__", "")
+        line = line.strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines).strip()
+
+
 def extract_voiceover(script):
+    """Extract only Khmer spoken narration from all scenes, not visual prompts."""
     if not script:
         return ""
-    pattern = re.compile(
-        r"(?:Khmer\s+Voice[- ]Over\s+Narration|Voice[- ]Over\s+Narration)\s*[:：]\s*(.*?)"
-        r"(?=\n\s*(?:[-*]\s*)?(?:On[- ]Screen\s+Text|Cinematic\s+Visual\s+Direction|"
-        r"AI\s+Image\s+Prompt|AI\s+Video\s+Motion\s+Prompt|Scene\s+Purpose|"
-        r"SCENE\s+\d+|Production\s+Notes)\s*[:：]|\Z)",
-        re.IGNORECASE | re.DOTALL,
+
+    text = script.replace("\r\n", "\n").replace("\r", "\n")
+    # Allow Markdown bold around the label and optional language notes.
+    label = (
+        r"(?:Khmer\s+)?Voice\s*[- ]?\s*Over\s+Narration"
+        r"(?:\s*\([^\n)]*\))?"
     )
+    stop_labels = (
+        r"On\s*[- ]?\s*Screen\s+Text|Cinematic\s+Visual\s+Direction|"
+        r"AI\s+Image\s+Prompt|AI\s+Video\s+Motion\s+Prompt|"
+        r"Scene\s+Purpose|Production\s+Notes|SCENE\s+\d+"
+    )
+    pattern = re.compile(
+        r"(?:^|\n)\s*(?:[-*•]\s*)?(?:\*\*)?\s*" + label +
+        r"\s*(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*(.*?)"
+        r"(?=\n\s*(?:[-*•]\s*)?(?:\*\*)?\s*(?:" + stop_labels +
+        r")|\n\s*#{1,4}\s*SCENE\s+\d+|\Z)",
+        re.IGNORECASE | re.DOTALL | re.MULTILINE,
+    )
+
     parts = []
-    for match in pattern.finditer(script):
-        section = re.sub(r"^\s*[-*]\s*", "", match.group(1).strip())
+    for match in pattern.finditer(text):
+        section = clean_narration_text(match.group(1))
         if section:
             parts.append(section)
-    return "\n\n".join(parts).strip()
+
+    # A fallback for scripts where the label and narration share one Markdown line.
+    if not parts:
+        fallback = re.compile(
+            r"(?:\*\*)?" + label + r"(?:\*\*)?\s*[:：]\s*(.+?)(?=\n\s*(?:[-*•]\s*)?(?:\*\*)?(?:" + stop_labels + r")|\Z)",
+            re.IGNORECASE | re.DOTALL,
+        )
+        for match in fallback.finditer(text):
+            section = clean_narration_text(match.group(1))
+            if section:
+                parts.append(section)
+
+    # Remove accidental duplicates while preserving scene order.
+    unique_parts = []
+    for part in parts:
+        if not unique_parts or part != unique_parts[-1]:
+            unique_parts.append(part)
+    return "\n\n".join(unique_parts).strip()
 
 
 def generate_bora_voice(text):
@@ -168,21 +235,28 @@ def generate_bora_voice(text):
         raise RuntimeError("រកមិនឃើញ KIRI_API_KEY ក្នុង Streamlit Secrets។")
     narration = text.strip()
     if not narration:
-        raise RuntimeError("សូមបញ្ចូលអត្ថបទសំឡេងជាភាសាខ្មែរ។")
-    if len(narration) > 4096:
-        raise RuntimeError("អត្ថបទលើស 4,096 តួអក្សរ។ សូមបំបែកជាផ្នែកខ្លីៗ។")
+        raise RuntimeError("សូមបញ្ចូលអត្ថបទសំឡេងជាភាសាខ្មែរជាមុនសិន។")
+    if len(narration) > MAX_KIRI_CHARS:
+        raise RuntimeError(
+            f"អត្ថបទមាន {len(narration):,} តួអក្សរ។ Kiri TTS អនុញ្ញាតអតិបរមា "
+            f"{MAX_KIRI_CHARS:,} តួអក្សរក្នុងមួយសំណើ។ សូមកាត់អត្ថបទឱ្យខ្លីជាងនេះ។"
+        )
+
     payload = {
         "model": "kiritts",
         "input": narration,
-        "voice": "Bora",
+        "voice": KIRI_VOICE,
         "response_format": "mp3",
         "instructions": "Deep, smooth, confident male narration.",
         "speed": 1.0,
     }
     request = urllib.request.Request(
-        "https://api.kiritts.com/v1/audio/speech",
+        KIRI_SPEECH_URL,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
         method="POST",
     )
     try:
@@ -198,7 +272,24 @@ def generate_bora_voice(text):
     return audio_data
 
 
+def sync_voice_text_from_script(project, project_id):
+    extracted = extract_voiceover(project.get("script", ""))
+    if not extracted:
+        raise RuntimeError(
+            "រកមិនឃើញផ្នែក Khmer Voice-Over Narration ក្នុង Script ទេ។ "
+            "សូមពិនិត្យថា Script មានស្លាកនេះនៅគ្រប់ឈុត។"
+        )
+    project["voice_text"] = extracted
+    project["voice_sync_status"] = "Synced from Khmer script"
+    project["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    save_project(project)
+    st.session_state[f"voice_text_{project_id}"] = extracted
+    return extracted
+
+
+# ============================================================
 # DASHBOARD
+# ============================================================
 projects = load_projects()
 if page == "Dashboard":
     st.subheader("Your production workspace")
@@ -208,7 +299,7 @@ if page == "Dashboard":
     st.markdown("### Production workflow")
     for number, label, detail in [
         ("01", "Khmer script", "Generate Khmer business scripts with Google Gemini."),
-        ("02", "Khmer voice", "Generate male Bora voice with Kiri TTS."),
+        ("02", "Khmer voice", "Automatically transfer narration into Voice Studio and generate Bora voice."),
         ("03", "AI video scenes", "Prepare cinematic prompts for each scene."),
         ("04", "Final MP4", "Download voice and prepare assets for video editing."),
     ]:
@@ -220,59 +311,97 @@ if page == "Dashboard":
     else:
         st.warning("Gemini API key not detected. Check Settings → Secrets.")
     if get_kiri_api_key():
-        st.success("Kiri API key detected.")
+        st.success("Kiri TTS API key detected.")
     else:
-        st.warning("Kiri API key not detected. Check Settings → Secrets.")
+        st.warning("Kiri TTS API key not detected. Check Settings → Secrets.")
 
+# ============================================================
 # NEW PROJECT
+# ============================================================
 elif page == "New project":
     st.subheader("Create a video project")
     with st.form("new_project_form", clear_on_submit=False):
-        topic = st.text_input("Business video topic", placeholder="e.g. The Secret of Successful Marketing")
-        duration = st.selectbox("Video duration", [90, 60, 45, 30], index=0, format_func=lambda v: f"{v} seconds")
+        topic = st.text_input(
+            "Business video topic",
+            placeholder="e.g. The Secret of Successful Marketing",
+        )
+        duration = st.selectbox(
+            "Video duration", [90, 60, 45, 30], index=0,
+            format_func=lambda v: f"{v} seconds",
+        )
         scenes = st.selectbox("Number of scenes", [7, 5, 4, 3], index=0)
         ratio = st.selectbox("Video format", ["9:16 Vertical", "16:9 Landscape", "1:1 Square"])
         notes = st.text_area("Extra instructions (optional)", placeholder="Add key ideas or examples...")
         submitted = st.form_submit_button("Save project")
+
     if submitted:
         if not topic.strip():
             st.error("សូមបញ្ចូលប្រធានបទវីដេអូជាមុនសិន។")
         else:
             now = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             project = {
-                "id": now, "topic": topic.strip(), "duration_seconds": duration,
-                "scenes": scenes, "aspect_ratio": ratio, "language": "Khmer",
-                "notes": notes.strip(), "status": "Draft", "script": "",
-                "voice_text": "", "voice_status": "Not generated",
+                "id": now,
+                "topic": topic.strip(),
+                "duration_seconds": duration,
+                "scenes": scenes,
+                "aspect_ratio": ratio,
+                "language": "Khmer",
+                "notes": notes.strip(),
+                "status": "Draft",
+                "script": "",
+                "voice_text": "",
+                "voice_status": "Not generated",
                 "created_at": datetime.now().isoformat(timespec="seconds"),
             }
             save_project(project)
             st.success("Project saved successfully.")
             st.info("បើក Project library ដើម្បីបង្កើត Script ជាមួយ Gemini។")
 
-# PROJECT LIBRARY
+# ============================================================
+# PROJECT LIBRARY + KHMER VOICE STUDIO
+# ============================================================
 elif page == "Project library":
     st.subheader("Project library")
     projects = load_projects()
     if not projects:
         st.info("មិនទាន់មាន Project ទេ។ សូមបង្កើត Project ថ្មីជាមុន។")
+
     for project in projects:
         project_id = project.get("id", "unknown")
-        with st.expander(f"{project.get('topic', 'Untitled')} · {project.get('status', 'Draft')}"):
+        with st.expander(
+            f"{project.get('topic', 'Untitled')} · {project.get('status', 'Draft')}",
+            expanded=False,
+        ):
             st.caption(
                 f"{project.get('duration_seconds', 90)} sec · "
                 f"{project.get('scenes', 7)} scenes · "
                 f"{project.get('aspect_ratio', '9:16 Vertical')}"
             )
             st.write(project.get("notes") or "No extra instructions.")
+
             if st.button("Generate Khmer script with Gemini", key=f"generate_{project_id}"):
                 try:
                     with st.spinner("Gemini កំពុងសរសេរ Script ជាភាសាខ្មែរ..."):
-                        project["script"] = generate_script(project)
-                    project["status"] = "Script generated"
-                    project["updated_at"] = datetime.now().isoformat(timespec="seconds")
-                    save_project(project)
-                    st.success("Khmer script generated successfully.")
+                        new_script = generate_script(project)
+                        project["script"] = new_script
+                        project["status"] = "Script generated"
+                        # CRITICAL: extract narration immediately and set widget state
+                        # BEFORE rerun so the Voice Studio text box is populated.
+                        extracted_voice = extract_voiceover(new_script)
+                        project["voice_text"] = extracted_voice
+                        project["voice_sync_status"] = (
+                            "Synced from Khmer script" if extracted_voice else "Needs review"
+                        )
+                        project["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                        save_project(project)
+                        st.session_state[f"voice_text_{project_id}"] = extracted_voice
+                    if extracted_voice:
+                        st.success("Script generated. Khmer narration was automatically added to Voice Studio.")
+                    else:
+                        st.warning(
+                            "Script generated, but the narration labels could not be detected. "
+                            "Open the script and use Sync Voice Text below."
+                        )
                     st.rerun()
                 except Exception as error:
                     st.error(f"មិនអាចបង្កើត Script បានទេ៖ {error}")
@@ -280,24 +409,65 @@ elif page == "Project library":
             if project.get("script"):
                 st.markdown("### Generated Khmer Script")
                 st.markdown(project["script"])
+
+                script_key = f"script_{project_id}"
+                if script_key not in st.session_state:
+                    st.session_state[script_key] = project.get("script", "")
                 edited_script = st.text_area(
-                    "Edit script / production notes", value=project.get("script", ""),
-                    key=f"script_{project_id}", height=280,
+                    "Edit script / production notes",
+                    key=script_key,
+                    height=280,
                 )
                 if st.button("Save script edits", key=f"save_script_{project_id}"):
                     project["script"] = edited_script
+                    extracted_voice = extract_voiceover(edited_script)
+                    if extracted_voice:
+                        project["voice_text"] = extracted_voice
+                        project["voice_sync_status"] = "Synced from edited Khmer script"
+                        st.session_state[f"voice_text_{project_id}"] = extracted_voice
                     save_project(project)
-                    st.success("Script edits saved.")
+                    if extracted_voice:
+                        st.success("Script saved. Voice Studio text was automatically updated.")
+                    else:
+                        st.warning("Script saved, but no narration text was detected for Voice Studio.")
+                    st.rerun()
 
                 st.divider()
                 st.markdown("### Khmer Voice Studio")
                 st.caption("Kiri TTS · Bora Male Voice · MP3")
-                default_voice_text = project.get("voice_text", "") or extract_voiceover(project.get("script", ""))
+
+                voice_key = f"voice_text_{project_id}"
+                if voice_key not in st.session_state:
+                    saved_voice = project.get("voice_text", "")
+                    st.session_state[voice_key] = saved_voice or extract_voiceover(project.get("script", ""))
                 voice_text = st.text_area(
-                    "Khmer Voice-Over Text", value=default_voice_text,
-                    key=f"voice_text_{project_id}", height=240,
-                    help="អាចកែសម្រួលអត្ថបទសំឡេងមុនពេលបង្កើតបាន។",
+                    "Khmer Voice-Over Text",
+                    key=voice_key,
+                    height=240,
+                    help="អត្ថបទនេះត្រូវបានបញ្ចូលដោយស្វ័យប្រវត្តិពី Khmer Script។ អ្នកអាចកែសម្រួលមុនបង្កើតសំឡេងបាន។",
                 )
+                if project.get("voice_sync_status"):
+                    st.caption(f"Voice text status: {project['voice_sync_status']}")
+
+                col_sync, col_count = st.columns([1, 1])
+                with col_sync:
+                    if st.button("Sync voice text from script", key=f"sync_voice_{project_id}"):
+                        try:
+                            synced = sync_voice_text_from_script(project, project_id)
+                            st.success(f"បានបញ្ចូលអត្ថបទសំឡេង {len(synced):,} តួអក្សរដោយជោគជ័យ។")
+                            st.rerun()
+                        except Exception as error:
+                            st.error(str(error))
+                with col_count:
+                    st.metric("Characters", f"{len(voice_text):,} / {MAX_KIRI_CHARS:,}")
+
+                if st.button("Save voice text", key=f"save_voice_{project_id}"):
+                    project["voice_text"] = voice_text
+                    project["voice_sync_status"] = "Manually edited and saved"
+                    project["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                    save_project(project)
+                    st.success("Voice text saved.")
+
                 if st.button("Generate Bora Voice", key=f"bora_{project_id}"):
                     try:
                         with st.spinner("Kiri កំពុងបង្កើតសំឡេង Bora..."):
@@ -320,8 +490,10 @@ elif page == "Project library":
                     st.markdown("**Bora Voice Preview**")
                     st.audio(audio_data, format="audio/mp3")
                     st.download_button(
-                        "Download Bora Voice MP3", data=audio_data,
-                        file_name=f"Bora_{project_id}.mp3", mime="audio/mpeg",
+                        "Download Bora Voice MP3",
+                        data=audio_data,
+                        file_name=f"Bora_{project_id}.mp3",
+                        mime="audio/mpeg",
                         key=f"download_bora_{project_id}",
                     )
                 else:
@@ -333,10 +505,13 @@ elif page == "Project library":
                 "Download project JSON",
                 data=json.dumps(project, ensure_ascii=False, indent=2),
                 file_name=f"business_mindset_project_{project_id}.json",
-                mime="application/json", key=f"download_project_{project_id}",
+                mime="application/json",
+                key=f"download_project_{project_id}",
             )
 
+# ============================================================
 # SETTINGS
+# ============================================================
 elif page == "Settings":
     st.subheader("Studio settings")
     st.markdown("**Brand:** BUSINESS MINDSET KH")
@@ -355,10 +530,13 @@ elif page == "Settings":
         st.error("KIRI_API_KEY not detected in Streamlit Secrets.")
     st.caption(f"Gemini model: {MODEL_NAME}")
     st.caption("Kiri TTS voice: Bora")
-    st.warning("កុំបង្ហោះ API Keys ទៅ GitHub ឬដាក់ក្នុង Project Notes។ រក្សាទុក Keys នៅក្នុង Streamlit Secrets តែប៉ុណ្ណោះ។")
+    st.warning(
+        "កុំបង្ហោះ API Keys ទៅ GitHub ឬដាក់ក្នុង Project Notes។ "
+        "រក្សាទុក Keys នៅក្នុង Streamlit Secrets តែប៉ុណ្ណោះ។"
+    )
 
 st.divider()
 st.markdown(
-    '<p class="small-note">Business Mindset KH • Gemini Khmer Script Generator • Kiri TTS Bora Voice</p>',
+    '<p class="small-note">Business Mindset KH • Gemini Khmer Script Generator • Automatic Voice Sync • Kiri TTS Bora Voice</p>',
     unsafe_allow_html=True,
 )
